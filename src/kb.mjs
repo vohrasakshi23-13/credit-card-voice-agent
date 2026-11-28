@@ -7,12 +7,13 @@ const KB_PATH = new URL("../kb/novira-kb.txt", import.meta.url);
 // Sections that are always in Riya's system prompt. Kept under ~20k characters on purpose:
 // Sarvam's first-token time roughly triples above that. Everything else is retrieved per turn.
 const ALWAYS_ON = [
-  /^1\.[125] /,                 // persona, voice style, closers
+  /^1\.[12] /,                  // persona, voice style
   /^2\.[1-4] /,                 // portfolio at a glance
   /^5\.3 /,                     // recommendation rules
   /^8\.1 /,                     // objection method
-  /^9\.[12] /,                  // choosing the path, consent wording
   /^11\.[1-5] /,                // guardrails, vulnerable customers, escalation, scope
+  // The KB's capture procedure (Part 9: mobile, city, PIN, SMS link) is replaced by the
+  // simpler sign-up flow in prompt.mjs, so it is not included here.
 ];
 
 // Detailed capture rules, added to the turn context once the conversation reaches sign-up.

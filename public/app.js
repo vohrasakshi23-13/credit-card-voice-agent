@@ -3,7 +3,7 @@ const $ = (id) => document.getElementById(id);
 const callBtn = $("call"), statusEl = $("status"), log = $("log"), leadEl = $("lead"), kbEl = $("kb"), savedEl = $("saved");
 
 const TTS_RATE = 24000;
-let ws, ctx, micStream, micNode, gain;
+let ws, ctx, playCtx, micStream, micNode, gain;
 let playHead = 0, sources = new Set(), currentTurn = 0, audioEnded = false, agentBubble = null;
 
 callBtn.onclick = () => (ws ? endCall() : startCall());
@@ -22,8 +22,11 @@ async function startCall() {
   await ctx.audioWorklet.addModule("mic-worklet.js");
   micNode = new AudioWorkletNode(ctx, "mic-processor");
   ctx.createMediaStreamSource(micStream).connect(micNode);
-  gain = ctx.createGain();
-  gain.connect(ctx.destination);
+  // Riya's voice plays in its own audio context so it can be paused (not just muted)
+  // while the customer talks, and resumed from the same word if it was only noise.
+  playCtx = new AudioContext();
+  gain = playCtx.createGain();
+  gain.connect(playCtx.destination);
 
   log.innerHTML = "";
   savedEl.hidden = true;
@@ -45,7 +48,7 @@ function onMessage(m) {
   switch (m.type) {
     case "agent_start":
       currentTurn = m.turnId; audioEnded = false; agentBubble = null;
-      gain.gain.setTargetAtTime(1, ctx.currentTime, 0.05);
+      if (playCtx.state === "suspended") playCtx.resume();
       setStatus("Riya is speaking…");
       break;
     case "agent_text":
@@ -63,11 +66,12 @@ function onMessage(m) {
     case "listening":
       setStatus("Listening…");
       break;
-    case "duck":
-      gain.gain.setTargetAtTime(0.15, ctx.currentTime, 0.03);
+    case "pause":
+      playCtx.suspend();  // also holds back audio that hasn't started yet
+      setStatus("Listening… (Riya paused)");
       break;
-    case "unduck":
-      gain.gain.setTargetAtTime(1, ctx.currentTime, 0.05);
+    case "resume":
+      if (playCtx.state === "suspended") { playCtx.resume(); setStatus("Riya is speaking…"); }
       break;
     case "stop":
       stopPlayback();
@@ -84,13 +88,16 @@ function onMessage(m) {
       savedEl.hidden = false;
       savedEl.textContent = m.lead.path === "CALLBACK"
         ? `✅ Callback booked · ${m.leadId} · ${formatSlot(m.lead.callback_slot_start)}`
-        : `✅ Application link sent (demo) · ${m.leadId}`;
+        : `✅ Application started for ${cardName(m.lead.card_interest)} · ${m.leadId}`;
       break;
     case "error":
       setStatus(m.message);
       break;
     case "ended":
-      setStatus(m.reason === "error" ? "Call ended because of an error." : "Call ended. Thanks for trying Riya!");
+      setStatus(m.reason === "error" ? "Call ended because of an error."
+        : m.reason === "completed" ? "Call completed. Your relationship manager will be in touch!"
+        : "Call ended. Thanks for trying Riya!");
+      setTimeout(() => ws?.close(), 500);
       break;
   }
 }
@@ -98,13 +105,13 @@ function onMessage(m) {
 // ---------- playback ----------
 function playPcm(buf) {
   const pcm = new Int16Array(buf);
-  const audio = ctx.createBuffer(1, pcm.length, TTS_RATE);
+  const audio = playCtx.createBuffer(1, pcm.length, TTS_RATE);
   const ch = audio.getChannelData(0);
   for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 0x8000;
-  const src = ctx.createBufferSource();
+  const src = playCtx.createBufferSource();
   src.buffer = audio;
   src.connect(gain);
-  playHead = Math.max(playHead, ctx.currentTime + 0.04);
+  playHead = Math.max(playHead, playCtx.currentTime + 0.04);
   src.start(playHead);
   playHead += audio.duration;
   sources.add(src);
@@ -124,6 +131,7 @@ function stopPlayback() {
   sources.clear();
   playHead = 0;
   audioEnded = false;
+  if (playCtx?.state === "suspended") playCtx.resume();
 }
 
 // ---------- UI ----------
@@ -147,11 +155,15 @@ function renderLead(lead) {
       if (k === "mobile") v = `${v.slice(0, 5)} ${v.slice(5)}`;
       if (k === "callback_slot_start") v = formatSlot(v);
       if (typeof v === "boolean") v = v ? "Yes" : "Not yet";
-      if (k === "path") v = v === "CALLBACK" ? "Callback" : "Application link";
+      if (k === "path") v = v === "CALLBACK" ? "Callback" : "Card chosen";
+      if (k === "card_interest") v = cardName(v);
       return `<dt>${label}</dt><dd>${escapeHtml(String(v))}</dd>`;
     });
   leadEl.innerHTML = rows.length ? rows.join("") : "<p class='muted'>Details appear here once you share them with Riya.</p>";
 }
+
+const CARD_NAMES = { SPARK: "Novira Spark", SECURE: "Novira Secure", CBPLUS: "Novira Cashback+", DRIVE: "Novira Drive", VOYAGER: "Novira Voyager", RESERVE: "Novira Reserve", BIZ: "Novira Business Edge" };
+function cardName(id) { return CARD_NAMES[id] ?? id; }
 
 function formatSlot(iso) {
   const d = new Date(iso);
@@ -169,9 +181,10 @@ function cleanup() {
   stopPlayback();
   micStream?.getTracks().forEach((t) => t.stop());
   ctx?.close();
+  playCtx?.close();
   ws = null;
   callBtn.disabled = false;
   callBtn.classList.remove("live");
   callBtn.querySelector("span").textContent = "Start call";
-  if (!/ended|error|busy|blocked/i.test(statusEl.textContent)) setStatus("Call ended.");
+  if (!/ended|completed|error|busy|blocked/i.test(statusEl.textContent)) setStatus("Call ended.");
 }

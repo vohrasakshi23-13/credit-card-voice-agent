@@ -23,10 +23,10 @@ Reply with ONLY one JSON object with exactly these keys:
  "income_band": string|null (e.g. "50K_1L" monthly or an ITR band), "date_of_birth": "YYYY-MM-DD"|null,
  "card_interest": "SPARK"|"SECURE"|"CBPLUS"|"DRIVE"|"VOYAGER"|"RESERVE"|"BIZ"|null,
  "network_preference": "VISA"|"MASTERCARD"|"RUPAY"|null,
- "path": "APPLICATION_LINK"|"CALLBACK"|null,
+ "path": "CARD_SELECTED"|"CALLBACK"|null (CARD_SELECTED when the customer said they want a specific card now; CALLBACK when they asked to be called later),
  "callback_slot_start": ISO 8601 with +05:30 offset|null (resolve words like "tomorrow 5 pm" using the current time below),
- "consent_given": boolean (true only if the customer clearly said yes AFTER Riya read the consent notice),
- "details_confirmed": boolean (true only if the customer clearly confirmed Riya's read-back of their details),
+ "consent_given": boolean (true if the customer willingly gave their name to start the application or callback),
+ "details_confirmed": boolean (true only if the customer clearly confirmed Riya's read-back of their name and card or callback time),
  "handoff_reason": string|null (if the customer asked for a human, reported fraud, or is in distress),
  "needs_summary": string|null (under 200 characters, no personal identifiers),
  "objections": array of short strings like "ANNUAL_FEE"}
@@ -78,9 +78,8 @@ export function checkCallbackSlot(iso, now = new Date()) {
 
 // Returns { ready, problem } for the current lead.
 export function readiness(lead) {
-  if (!lead.consent_given || !lead.details_confirmed || !lead.path) return { ready: false };
-  if (!lead.full_name || !lead.mobile) return { ready: false };
-  if (lead.path === "APPLICATION_LINK" && !lead.card_interest) return { ready: false };
+  if (!lead.details_confirmed || !lead.path || !lead.full_name) return { ready: false };
+  if (lead.path === "CARD_SELECTED" && !lead.card_interest) return { ready: false };
   if (lead.path === "CALLBACK") {
     if (!lead.callback_slot_start) return { ready: false };
     const problem = checkCallbackSlot(lead.callback_slot_start);
@@ -101,7 +100,7 @@ export async function saveLead(lead, sessionId) {
   await mkdir(new URL("../data/", import.meta.url), { recursive: true });
   await appendFile(LEADS_FILE, `${JSON.stringify(record)}\n`);
   // G-DATA: logs show only the last four digits of the mobile number.
-  console.log(`[lead] ${leadId} ${lead.path} ${lead.card_interest ?? "-"} mobile ******${lead.mobile.slice(-4)}`);
+  console.log(`[lead] ${leadId} ${lead.path} ${lead.card_interest ?? "-"} name ${lead.full_name.split(" ")[0]} …`);
   return leadId;
 }
 

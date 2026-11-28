@@ -2,7 +2,7 @@
 // -> streaming text to speech -> browser speakers. Handles barge-in, silence and lead capture.
 import { randomUUID } from "node:crypto";
 import { openSpeechToText, openTextToSpeech, chatStream } from "./sarvam.mjs";
-import { GREETING, SYSTEM_PROMPT, retrieve, turnContext } from "./prompt.mjs";
+import { GREETING, SYSTEM_PROMPT, CLOSING_MARKER, retrieve, turnContext } from "./prompt.mjs";
 import { emptyLead, extractLead, readiness, saveLead, redactSensitive } from "./leads.mjs";
 import { TOOL_DEFS, runTool } from "./tools.mjs";
 
@@ -22,7 +22,7 @@ export class CallSession {
     this.notes = [];
     this.turnSeq = 0;
     this.turn = null;           // the agent turn currently generating or playing
-    this.ducked = false;
+    this.paused = false;
     this.reprompts = 0;
     this.closed = false;
     this.spareTts = openTextToSpeech();
@@ -43,7 +43,7 @@ export class CallSession {
   onBrowserMessage(msg) {
     if (msg.type === "playback_done" && this.turn && msg.turnId === this.turn.id) {
       this.turn.playing = false;
-      if (this.turn.endAfter) return this.close("ended");
+      if (this.turn.endAfter) return this.finishCall();
       if (!this.turn.generating) {
         this.turn = null;
         this.armSilenceTimer();
@@ -55,42 +55,47 @@ export class CallSession {
 
   // ---------- speech events ----------
   onSpeech(e) {
-    if (this.closed) return;
+    // Once Riya is saying the closing line, let it finish; the call ends after it.
+    if (this.closed || this.turn?.endAfter) return;
     if (e.kind === "start") {
       clearTimeout(this.silenceTimer);
-      if (this.turn) { this.ducked = true; this.send({ type: "duck" }); }
+      // Pause Riya the moment the customer starts talking; resume if it was only noise.
+      if (this.turn) { this.paused = true; this.send({ type: "pause" }); }
       this.send({ type: "listening" });
       return;
     }
     if (e.kind === "end") {
-      clearTimeout(this.undockTimer);
-      this.undockTimer = setTimeout(() => this.unduck(), 2500);
+      clearTimeout(this.resumeTimer);
+      this.resumeTimer = setTimeout(() => this.resume(), 2500);
       return;
     }
     // transcript
     const raw = e.text;
-    if (!raw || HESITATION.test(raw)) return this.unduck();
-    if (this.turn && (BACKCHANNEL.test(raw) || this.isEcho(raw))) return this.unduck();
+    if (!raw || HESITATION.test(raw)) return this.resume();
+    if (this.turn && (BACKCHANNEL.test(raw) || this.isEcho(raw))) return this.resume();
     const { text, found } = redactSensitive(raw);
     if (found) this.notes.push("The customer started reading out a sensitive number (PAN, Aadhaar, card number, OTP or similar). It was removed. Politely stop them: \"Please don't share that here. You'll enter it securely in the link.\" Never repeat it.");
-    clearTimeout(this.undockTimer);
-    this.ducked = false;
+    clearTimeout(this.resumeTimer);
+    this.paused = false;
     this.reprompts = 0;
     this.interrupt();
     this.startTurn(text);
   }
 
-  // The agent's own voice leaking from the speakers into the mic.
+  // Riya's own voice leaking from the speakers into the mic: the transcript repeats a run
+  // of her current sentence word for word. (Single shared words like "card" don't count.)
   isEcho(text) {
-    const spoken = (this.turn?.text ?? "").toLowerCase();
-    const words = text.toLowerCase().match(/[a-z']+/g) ?? [];
-    if (words.length < 3 || !spoken) return false;
-    const hits = words.filter((w) => spoken.includes(w)).length;
-    return hits / words.length > 0.8;
+    const norm = (t) => (t.toLowerCase().match(/[a-z0-9']+/g) ?? []);
+    const spoken = ` ${norm(this.turn?.text ?? "").join(" ")} `;
+    const words = norm(text);
+    if (words.length < 4 || spoken.length < 5) return false;
+    const trigrams = words.slice(0, -2).map((_, i) => words.slice(i, i + 3).join(" "));
+    const hits = trigrams.filter((g) => spoken.includes(` ${g} `)).length;
+    return hits / trigrams.length >= 0.6;
   }
 
-  unduck() {
-    if (this.ducked) { this.ducked = false; this.send({ type: "unduck" }); }
+  resume() {
+    if (this.paused) { this.paused = false; this.send({ type: "resume" }); }
   }
 
   // ---------- agent turns ----------
@@ -201,8 +206,23 @@ export class CallSession {
     turn.text = turn.text.trim();
     this.history.push({ role: "assistant", content: turn.text });
     this.send({ type: "agent_text", turnId: turn.id, final: true });
-    if (!turn.playing) { this.turn = null; this.armSilenceTimer(); }
+    // Riya said the closing line: end the call once the customer has heard it.
+    if (CLOSING_MARKER.test(turn.text)) { turn.endAfter = true; clearTimeout(this.silenceTimer); }
     this.updateLead();
+    if (!turn.playing) {
+      if (turn.endAfter) return this.finishCall();
+      this.turn = null;
+      this.armSilenceTimer();
+    }
+  }
+
+  // Wait for the last lead extraction (so the lead is saved), then end the call.
+  async finishCall() {
+    if (this.finishing) return;
+    this.finishing = true;
+    clearTimeout(this.silenceTimer);
+    for (let i = 0; i < 40 && (this.extracting || this.extractAgain); i++) await new Promise((r) => setTimeout(r, 250));
+    this.close("completed");
   }
 
   armSilenceTimer() {
@@ -260,7 +280,7 @@ export class CallSession {
     this.closed = true;
     clearTimeout(this.maxTimer);
     clearTimeout(this.silenceTimer);
-    clearTimeout(this.undockTimer);
+    clearTimeout(this.resumeTimer);
     this.turn?.abort.abort();
     this.turn?.tts.close();
     this.spareTts?.close();

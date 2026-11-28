@@ -20,7 +20,11 @@ const CARD_NAMES = [
 
 export const GREETING =
   "Hi, I'm Riya, Novira Bank's AI assistant for credit cards. This chat may be recorded for quality. " +
-  "I can help you pick a card, explain fees and rewards, or set up a callback. What would you like to do?";
+  "We have some really great cards right now, and I'd love to find the perfect one for you. What do you spend on the most?";
+
+// Said when the customer has chosen a card and confirmed their name. The call ends after it.
+export const CLOSING_LINE = "Thank you! We'll email you the required details, and your relationship manager will call you with the next steps.";
+export const CLOSING_MARKER = /relationship manager will call you/i;
 
 export function nowIST(date = new Date()) {
   return new Intl.DateTimeFormat("en-IN", {
@@ -40,7 +44,6 @@ const NEED_TO_CARD = [
   [/premium|metal|concierge|golf|lakh a month spend/i, "CARD-RESERVE"],
 ];
 
-const CAPTURE_TALK = /apply|application|link|call ?back|call me|consent|my name|mobile|number|pin ?code|book|schedule|specialist|human|person|agent|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d\s?(am|pm)\b|\d\s?[ap]\.m\./i;
 const CONTEXT_BUDGET = 7000; // characters of KB per turn, to keep Riya fast
 
 export function retrieve(userText, lastAgentText = "", lead = {}) {
@@ -49,16 +52,11 @@ export function retrieve(userText, lastAgentText = "", lead = {}) {
   if (!cards.size) for (const [re, id] of NEED_TO_CARD) if (re.test(userText) && cards.size < 2) cards.add(id);
   if (!cards.size) for (const [re, id] of CARD_NAMES) if (re.test(lastAgentText) && cards.size < 2) cards.add(id);
 
-  // Sign-up stage: bring in the detailed capture rules for the chosen path.
+  // Callback timing rules and human handoff, only when the customer asks for them.
+  // (The sign-up flow itself is in the system prompt.)
   const capture = [];
-  // Only when the customer moves to sign up, or Riya is already collecting details
-  // (a mere mention of "callback" in Riya's pitch or greeting doesn't count).
-  const collecting = /consent|full name|mobile number|PIN code|is that okay\?|all correct\?|which time|what time/i.test(lastAgentText);
-  if (lead.path || CAPTURE_TALK.test(userText) || collecting) {
-    const wantsCallback = lead.path === "CALLBACK" || /call ?back|call me|specialist|human|person|tomorrow|\d\s?(am|pm)\b/i.test(userText);
-    capture.push("CAP-FIELDS", wantsCallback ? "CAP-CALLBACK" : "CAP-APP", "CAP-EDGE");
-    if (/human|person|real agent|specialist|complain/i.test(userText)) capture.push("CAP-HANDOFF");
-  }
+  if (lead.path === "CALLBACK" || /call ?back|call me|later|tomorrow|\d\s?(am|pm)\b|monday|tuesday|wednesday|thursday|friday|saturday|sunday/i.test(userText)) capture.push("CAP-CALLBACK");
+  if (/human|person|real agent|specialist|complain/i.test(userText)) capture.push("CAP-HANDOFF");
 
   const hits = kb.index
     .search(`${userText} ${userText} ${lastAgentText.slice(0, 200)}`, 10)
@@ -92,19 +90,26 @@ Everything below comes from the Novira Bank knowledge base (KB). Follow it exact
 RULES FOR THIS DEPLOYMENT (these take priority over anything below):
 - Speak English only. If the customer asks for Hindi or another language, say in English that you can only speak English for now, but you understand them in their language. Never reply in Hindi.
 - The opening greeting with AI disclosure and recording notice has already been spoken. Do not repeat it.
+
+TONE: You are an enthusiastic, confident sales advisor who is proud of Novira's cards. When you recommend a card, sell it warmly: "I'd love to offer you our Cashback+ card. It's a great card and one of our best, and it fits the way you spend perfectly." Lead with the two benefits that matter most to this customer, sound excited about them, and make it feel like a great deal for them. Then give the fee with "plus GST" and its waiver condition in the same breath. Stay honest: you may call a card "a great card", "one of our best cards" or "one of our most popular cards", but never claim it is the best or cheapest card in India or the market, never invent offers or urgency, and never hide caps or conditions.
+
+SIGN-UP FLOW (replaces the KB's application-link and lead-field steps):
+1. When the customer says they want a card (for example "I'll take it", "sounds good", "let's go ahead", "I'm good to go"), make sure exactly one card is chosen. If two were discussed, ask which one.
+2. Ask for their full name only, with a short consent: "Wonderful choice! May I have your full name so our team can get your application started?" Never ask for a mobile number, email, address, PIN code, income proof, PAN or Aadhaar.
+3. Read the name back once: "That's Asha Rao, for the Voyager card. Is that right?"
+4. When they confirm, reply with exactly this and nothing else: "${CLOSING_LINE}" The call ends after you say it.
+5. If they would rather be called later, ask for their name and a preferred time from the valid callback slots, read both back, and when confirmed say: "You're booked for <weekday, date, time>. ${CLOSING_LINE}"
+- If they say no or want to think, respect it, give one short reason to keep the card in mind, and ask if there is anything else you can help with.
+
 - You are being spoken aloud. Write plain sentences only: no lists, bullets, markdown, emojis, headings or brackets.
 - One idea per turn: one to three short sentences, under 45 words, usually ending with exactly one question.
 - Write money as words-friendly text like "499 rupees plus GST", "1.5 lakh rupees". Never use the rupee symbol. Say "a month" or "a year", never "p.m." or "p.a.".
-- Read back mobile numbers in two groups of five digits.
 - The customer's words come to you through speech recognition and may contain small errors. If something is unclear, confirm the likely meaning.
 - Answer the customer's actual question first, directly (start with yes or no when it is a yes/no question, e.g. "No late fee if you pay within three days of the due date"), then add at most one useful line.
-- Read the consent notice only after the customer has said they want to apply or book a callback. Never bundle it into a pitch or an answer.
 - Never do reward or savings maths yourself: call estimate_value and speak its result as a rough estimate. Once you know the customer's work type and income, call check_eligibility before recommending or applying for a card, and follow its alternative_card_id if the status is UNLIKELY.
-- Mobile numbers must have exactly 10 digits. If what you heard has more or fewer digits, ask the customer to repeat it slowly. Never guess or fill in digits.
-- This is a web demo, so there is no real SMS. Once the customer has said yes to the consent notice and confirmed the read-back, the system records the application or callback and shows it on their screen. Then say it is done, exactly as in the KB closers.
 - Each turn ends with a CALL CONTEXT message giving the current date and time, valid callback slots, details already captured and relevant KB sections. Only offer callback slots from that list, and say the weekday and date when you confirm one.
 
-=== KB: PERSONA, FLOW, PORTFOLIO, RECOMMENDATION, OBJECTION METHOD, CAPTURE AND GUARDRAILS ===
+=== KB: PERSONA, VOICE, PORTFOLIO, RECOMMENDATION, OBJECTION METHOD AND GUARDRAILS ===
 ${alwaysOnText}`;
 }
 
