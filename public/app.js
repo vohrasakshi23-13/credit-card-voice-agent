@@ -66,6 +66,9 @@ function onMessage(m) {
     case "listening":
       setStatus("Listening…");
       break;
+    case "status":
+      setStatus(m.text);
+      break;
     case "pause":
       playCtx.suspend();  // also holds back audio that hasn't started yet
       setStatus("Listening… (Riya paused)");
@@ -94,6 +97,7 @@ function onMessage(m) {
       setStatus(m.message);
       break;
     case "ended":
+      if (m.reason === "error" && /unavailable|problem|busy/i.test(statusEl.textContent)) { setTimeout(() => ws?.close(), 500); break; }
       setStatus(m.reason === "error" ? "Call ended because of an error."
         : m.reason === "completed" ? "Call completed. Your relationship manager will be in touch!"
         : "Call ended. Thanks for trying Riya!");
@@ -146,7 +150,7 @@ function addBubble(who, text) {
 
 function setStatus(text) { statusEl.textContent = text; }
 
-const LABELS = { full_name: "Name", mobile: "Mobile", city: "City", pin_code: "PIN code", employment_type: "Work", income_band: "Income band", date_of_birth: "Date of birth", card_interest: "Card", path: "Next step", callback_slot_start: "Callback", consent_given: "Consent", details_confirmed: "Details confirmed" };
+const LABELS = { full_name: "Name", mobile: "Mobile", email: "Email", city: "City", pin_code: "PIN code", employment_type: "Work", income_band: "Income band", date_of_birth: "Date of birth", card_interest: "Card", eligibility: "Eligibility check", path: "Next step", callback_slot_start: "Callback", consent_given: "Consent", details_confirmed: "Details confirmed" };
 function renderLead(lead) {
   const rows = Object.entries(LABELS)
     .filter(([k]) => lead[k] !== null && lead[k] !== undefined && lead[k] !== "")
@@ -157,6 +161,7 @@ function renderLead(lead) {
       if (typeof v === "boolean") v = v ? "Yes" : "Not yet";
       if (k === "path") v = v === "CALLBACK" ? "Callback" : "Card chosen";
       if (k === "card_interest") v = cardName(v);
+      if (k === "eligibility") v = `${cardName(v.card_id)}: ${v.status === "LIKELY" ? "Likely eligible ✓" : v.status === "UNLIKELY" ? "Unlikely" : v.status}`;
       return `<dt>${label}</dt><dd>${escapeHtml(String(v))}</dd>`;
     });
   leadEl.innerHTML = rows.length ? rows.join("") : "<p class='muted'>Details appear here once you share them with Riya.</p>";
@@ -186,5 +191,5 @@ function cleanup() {
   callBtn.disabled = false;
   callBtn.classList.remove("live");
   callBtn.querySelector("span").textContent = "Start call";
-  if (!/ended|completed|error|busy|blocked/i.test(statusEl.textContent)) setStatus("Call ended.");
+  if (!/ended|completed|error|busy|blocked|unavailable|problem/i.test(statusEl.textContent)) setStatus("Call ended.");
 }

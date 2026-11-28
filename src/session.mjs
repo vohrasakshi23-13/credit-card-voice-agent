@@ -59,6 +59,7 @@ export class CallSession {
     if (this.closed || this.turn?.endAfter) return;
     if (e.kind === "start") {
       clearTimeout(this.silenceTimer);
+      clearTimeout(this.phoneTimer);
       // Pause Riya the moment the customer starts talking; resume if it was only noise.
       if (this.turn) { this.paused = true; this.send({ type: "pause" }); }
       this.send({ type: "listening" });
@@ -73,6 +74,8 @@ export class CallSession {
     const raw = e.text;
     if (!raw || HESITATION.test(raw)) return this.resume();
     if (this.turn && (BACKCHANNEL.test(raw) || this.isEcho(raw))) return this.resume();
+    // Riya asked for a mobile number: give the customer time to say all ten digits.
+    if (this.collectingPhone) { this.paused = false; this.interrupt(); return this.collectDigits(raw); }
     const { text, found } = redactSensitive(raw);
     if (found) this.notes.push("The customer started reading out a sensitive number (PAN, Aadhaar, card number, OTP or similar). It was removed. Politely stop them: \"Please don't share that here. You'll enter it securely in the link.\" Never repeat it.");
     clearTimeout(this.resumeTimer);
@@ -94,6 +97,27 @@ export class CallSession {
     return hits / trigrams.length >= 0.6;
   }
 
+  collectDigits(text) {
+    this.phoneBuffer = `${this.phoneBuffer ?? ""} ${text}`.trim();
+    const digits = spokenDigits(this.phoneBuffer);
+    clearTimeout(this.phoneTimer);
+    clearTimeout(this.silenceTimer);
+    const done = () => {
+      const heard = this.phoneBuffer;
+      this.phoneBuffer = "";
+      this.collectingPhone = false;
+      const d = spokenDigits(heard);
+      this.notes.push(d.length === 10
+        ? `Mobile number digits heard: ${d}. Treat this as the mobile number.`
+        : `Only ${d.length} digits were heard for the mobile number (${d || "none"}). Ask the customer to say all ten digits again slowly.`);
+      this.startTurn(heard);
+    };
+    // Ten digits, or the customer said something that isn't a number: answer now.
+    if (digits.length >= 10 || digits.length === 0) return done();
+    this.send({ type: "status", text: "Listening… take your time with the number" });
+    this.phoneTimer = setTimeout(done, 4000);
+  }
+
   resume() {
     if (this.paused) { this.paused = false; this.send({ type: "resume" }); }
   }
@@ -112,7 +136,10 @@ export class CallSession {
       if (this.turn === turn && this.browser.readyState === 1) { turn.audioSent = true; this.browser.send(pcm); }
     });
     turn.tts.on("done", () => { if (this.turn === turn) this.send({ type: "agent_audio_end", turnId: turn.id }); turn.tts.close(); });
-    turn.tts.on("error", (err) => console.error(`[call ${this.id}] tts:`, err.message));
+    turn.tts.on("error", (err) => {
+      console.error(`[call ${this.id}] tts:`, err.message);
+      if (isOutOfCredits(err)) this.outOfCredits();
+    });
     this.turn = turn;
     this.send({ type: "agent_start", turnId: turn.id });
     return turn;
@@ -188,6 +215,9 @@ export class CallSession {
         messages.push({ role: "assistant", content: turn.text || null, tool_calls: toolCalls });
         for (const call of toolCalls) {
           const result = runTool(call.function.name, call.function.arguments);
+          if (call.function.name === "check_eligibility" && result.status) {
+            try { this.eligibility = { card_id: JSON.parse(call.function.arguments).card_id, status: result.status }; } catch {}
+          }
           if (DEBUG) console.log(`[tool ${this.id}] ${call.function.name}(${call.function.arguments}) -> ${JSON.stringify(result)}`);
           this.send({ type: "tool", name: call.function.name, args: call.function.arguments, result });
           messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) });
@@ -196,16 +226,20 @@ export class CallSession {
     } catch (err) {
       if (turn.abort.signal.aborted) return;
       console.error(`[call ${this.id}] chat:`, err.message);
-      if (!turn.text) { turn.text = "Sorry, I had a small technical glitch. Could you say that again?"; buffer = turn.text; }
+      if (isOutOfCredits(err)) return this.outOfCredits();
+      if (!turn.text) { turn.text = "Sorry, I had a small technical glitch. Could you say that again?"; buffer = turn.text; this.send({ type: "agent_text", turnId: turn.id, text: turn.text }); }
     }
     if (this.turn !== turn) return;
-    if (!turn.text.trim()) { turn.text = "Sorry, could you say that again?"; buffer = turn.text; }
+    if (!turn.text.trim()) { turn.text = "Sorry, could you say that again?"; buffer = turn.text; this.send({ type: "agent_text", turnId: turn.id, text: turn.text }); }
     turn.tts.speak(buffer);
     turn.tts.flush();
     turn.generating = false;
     turn.text = turn.text.trim();
     this.history.push({ role: "assistant", content: turn.text });
     this.send({ type: "agent_text", turnId: turn.id, final: true });
+    // Riya asked for a mobile number: collect digits patiently on the next turn.
+    this.collectingPhone = /(mobile|phone) number/i.test(turn.text) && /\?\s*$/.test(turn.text) && !/is that (all )?(correct|right)/i.test(turn.text);
+    this.phoneBuffer = "";
     // Riya said the closing line: end the call once the customer has heard it.
     if (CLOSING_MARKER.test(turn.text)) { turn.endAfter = true; clearTimeout(this.silenceTimer); }
     this.updateLead();
@@ -244,6 +278,12 @@ export class CallSession {
     this.extracting = true;
     try {
       this.lead = await extractLead(this.history.filter((m) => m.content !== "(silence)"), this.lead);
+      this.lead.eligibility = this.eligibility ?? null;
+      // A card was chosen but its eligibility hasn't been checked: remind Riya before details.
+      if (this.lead.path && this.lead.card_interest && this.eligibility?.card_id !== this.lead.card_interest && this.lead._eligibilityNote !== this.lead.card_interest) {
+        this.lead._eligibilityNote = this.lead.card_interest;
+        this.notes.push(`The customer chose ${this.lead.card_interest} but its eligibility has not been checked. Ask for work type and income if unknown, then call check_eligibility for it before taking any details.`);
+      }
       const { ready, problem } = readiness(this.lead);
       this.send({ type: "lead", lead: this.lead, leadId: this.leadId });
       if (problem && this.lead._lastProblem !== problem) {
@@ -269,7 +309,16 @@ export class CallSession {
     else this.close(reason);
   }
 
+  // The Sarvam account has no credits left: tell the visitor plainly instead of going silent.
+  outOfCredits() {
+    if (this.closed) return;
+    console.error(`[call ${this.id}] Sarvam account is out of credits`);
+    this.send({ type: "error", message: "Riya is unavailable right now because the voice service has run out of credits. Please try again later." });
+    this.close("error");
+  }
+
   fail(err) {
+    if (isOutOfCredits(err)) return this.outOfCredits();
     console.error(`[call ${this.id}]`, err.message);
     this.send({ type: "error", message: "The voice service had a problem. Please refresh and start the call again." });
     this.close("error");
@@ -303,4 +352,24 @@ function lastSentenceBreak(text, first) {
     if (comma > (first ? 20 : 60)) return comma + 1;
   }
   return -1;
+}
+
+// Count the digits in what the customer said, including spoken words
+// ("nine eight", "double five", "triple zero").
+const DIGIT_WORDS = { zero: "0", oh: "0", o: "0", one: "1", two: "2", three: "3", four: "4", five: "5", six: "6", seven: "7", eight: "8", nine: "9" };
+export function spokenDigits(text) {
+  let out = "";
+  let repeat = 1;
+  for (const tok of text.toLowerCase().match(/[a-z]+|\d/g) ?? []) {
+    if (tok === "double") { repeat = 2; continue; }
+    if (tok === "triple") { repeat = 3; continue; }
+    const d = /\d/.test(tok) ? tok : DIGIT_WORDS[tok];
+    if (d !== undefined) out += d.repeat(repeat);
+    repeat = 1;
+  }
+  return out;
+}
+
+function isOutOfCredits(err) {
+  return err?.statusCode === 402 || /credits? (exhausted|available)|insufficient_quota/i.test(`${err?.message ?? ""} ${JSON.stringify(err?.body ?? "")}`);
 }

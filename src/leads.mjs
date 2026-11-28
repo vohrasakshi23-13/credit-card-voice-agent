@@ -9,7 +9,7 @@ const LEADS_FILE = new URL("../data/leads.jsonl", import.meta.url);
 const CARD_IDS = ["SPARK", "SECURE", "CBPLUS", "DRIVE", "VOYAGER", "RESERVE", "BIZ"];
 
 export const emptyLead = () => ({
-  full_name: null, mobile: null, city: null, pin_code: null, employment_type: null,
+  full_name: null, mobile: null, email: null, eligibility: null, city: null, pin_code: null, employment_type: null,
   income_band: null, date_of_birth: null, card_interest: null, network_preference: null,
   path: null, callback_slot_start: null, consent_given: false, details_confirmed: false,
   handoff_reason: null, needs_summary: null, objections: [],
@@ -17,7 +17,8 @@ export const emptyLead = () => ({
 
 const EXTRACT_PROMPT = `You read a voice-call transcript between Riya (Novira Bank's AI card advisor) and a customer and extract lead details.
 Reply with ONLY one JSON object with exactly these keys:
-{"full_name": string|null, "mobile": string|null (10 digits, digits only, drop +91 or a leading 0),
+{"full_name": string|null, "mobile": string|null (10 digits, digits only, drop +91 or a leading 0; use the number as Riya read it back if the customer confirmed it),
+ "email": string|null (a normal email address: turn "at" into @ and "dot" into .; no spaces, lower case),
  "city": string|null, "pin_code": string|null (6 digits),
  "employment_type": "SALARIED"|"SELF_EMPLOYED"|"STUDENT"|"HOMEMAKER"|"RETIRED"|null,
  "income_band": string|null (e.g. "50K_1L" monthly or an ITR band), "date_of_birth": "YYYY-MM-DD"|null,
@@ -49,9 +50,16 @@ export async function extractLead(history, lead) {
     merged[key] = v;
   }
   merged.mobile = normaliseMobile(merged.mobile);
+  merged.email = normaliseEmail(merged.email);
   if (merged.card_interest && !CARD_IDS.includes(merged.card_interest)) merged.card_interest = null;
   if (!Array.isArray(merged.objections)) merged.objections = [];
   return merged;
+}
+
+export function normaliseEmail(e) {
+  if (!e) return null;
+  const v = String(e).toLowerCase().replace(/\s+at\s+/g, "@").replace(/\s+dot\s+/g, ".").replace(/\s+/g, "");
+  return /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(v) ? v : null;
 }
 
 export function normaliseMobile(m) {
@@ -79,7 +87,11 @@ export function checkCallbackSlot(iso, now = new Date()) {
 // Returns { ready, problem } for the current lead.
 export function readiness(lead) {
   if (!lead.details_confirmed || !lead.path || !lead.full_name) return { ready: false };
-  if (lead.path === "CARD_SELECTED" && !lead.card_interest) return { ready: false };
+  if (lead.path === "CARD_SELECTED") {
+    if (!lead.card_interest) return { ready: false };
+    // Eligibility must have been checked for the chosen card and not failed.
+    if (lead.eligibility?.card_id !== lead.card_interest || ["UNLIKELY", "NOT_ELIGIBLE"].includes(lead.eligibility?.status)) return { ready: false };
+  }
   if (lead.path === "CALLBACK") {
     if (!lead.callback_slot_start) return { ready: false };
     const problem = checkCallbackSlot(lead.callback_slot_start);
