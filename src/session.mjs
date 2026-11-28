@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { openSpeechToText, openTextToSpeech, chatStream } from "./sarvam.mjs";
 import { GREETING, SYSTEM_PROMPT, CLOSING_MARKER, retrieve, turnContext } from "./prompt.mjs";
-import { emptyLead, extractLead, readiness, saveLead, redactSensitive } from "./leads.mjs";
+import { emptyLead, extractLead, readiness, saveLead, redactSensitive, normaliseEmail } from "./leads.mjs";
 import { TOOL_DEFS, runTool } from "./tools.mjs";
 
 const MAX_CALL_MS = 10 * 60 * 1000;
@@ -76,6 +76,12 @@ export class CallSession {
     if (this.turn && (BACKCHANNEL.test(raw) || this.isEcho(raw))) return this.resume();
     // Riya asked for a mobile number: give the customer time to say all ten digits.
     if (this.collectingPhone) { this.paused = false; this.interrupt(); return this.collectDigits(raw); }
+    // Riya asked for an email: hand her the address in standard form.
+    if (this.collectingEmail) {
+      this.collectingEmail = false;
+      const email = normaliseEmail(raw.replace(/\s+at the rate\s+/gi, " at "));
+      if (email) this.notes.push(`Email address heard: ${email}. Treat this as the customer's email and move on to the read-back.`);
+    }
     const { text, found } = redactSensitive(raw);
     if (found) this.notes.push("The customer started reading out a sensitive number (PAN, Aadhaar, card number, OTP or similar). It was removed. Politely stop them: \"Please don't share that here. You'll enter it securely in the link.\" Never repeat it.");
     clearTimeout(this.resumeTimer);
@@ -176,6 +182,21 @@ export class CallSession {
     else this.history.push({ role: "user", content: userText });
     this.send({ type: "user_text", text: userText });
 
+    // A card was chosen but its eligibility hasn't been checked yet: remind Riya (checked
+    // now, at the start of the turn, so the reminder is never out of date).
+    if (this.lead.path && this.lead.card_interest && this.eligibility?.card_id !== this.lead.card_interest) {
+      this.notes.push(`The customer chose ${this.lead.card_interest} but its eligibility has not been checked yet. Ask for work type and income if unknown, then call check_eligibility for it before taking any details.`);
+    }
+    // Sign-up answers are often just a name or an email, which the model sometimes fails to
+    // connect to its own question; spell it out so Riya never asks the same thing twice.
+    const prevAgent = [...this.history].reverse().find((m) => m.role === "assistant")?.content ?? "";
+    const prevQuestion = (prevAgent.match(/[^.!?]*\?/g) ?? []).at(-1) ?? "";
+    const field = /full name|your name/i.test(prevQuestion) ? "full name"
+      : /(mobile|phone) number/i.test(prevQuestion) ? "mobile number"
+      : /e-?mail/i.test(prevQuestion) ? "email address" : null;
+    if (field && !/is that (all )?(correct|right)/i.test(prevQuestion)) {
+      this.notes.push(`The customer is answering your question about their ${field}. If the answer looks like a ${field}, accept it, don't ask for it again, and move to the next sign-up step.`);
+    }
     const turn = this.newTurn();
     const lastAgent = [...this.history].reverse().find((m) => m.role === "assistant")?.content ?? "";
     const chunks = retrieve(this.history.at(-1).content, lastAgent, this.lead);
@@ -187,6 +208,7 @@ export class CallSession {
       { role: "user", content: `${turnContext({ lead: this.lead, notes: this.notes.splice(0), chunks })}\n\nCUSTOMER SAID: ${this.history.at(-1).content}` },
     ];
     this.send({ type: "kb", ids: chunks.map((c) => c.id) });
+    if (process.env.DEBUG_MESSAGES === "1") console.log(`[messages ${this.id}]`, JSON.stringify(messages.slice(1).map((m) => ({ role: m.role, content: m.content.length > 300 ? `${m.content.slice(0, 900)}…` : m.content }))));
 
     let buffer = "";
     let spokeAny = false;
@@ -238,7 +260,9 @@ export class CallSession {
     this.history.push({ role: "assistant", content: turn.text });
     this.send({ type: "agent_text", turnId: turn.id, final: true });
     // Riya asked for a mobile number: collect digits patiently on the next turn.
-    this.collectingPhone = /(mobile|phone) number/i.test(turn.text) && /\?\s*$/.test(turn.text) && !/is that (all )?(correct|right)/i.test(turn.text);
+    const lastQuestion = (turn.text.match(/[^.!?]*\?/g) ?? []).at(-1) ?? "";
+    this.collectingPhone = /(mobile|phone) number/i.test(lastQuestion) && !/is that (all )?(correct|right)|confirm/i.test(turn.text);
+    this.collectingEmail = /e-?mail/i.test(lastQuestion) && !/is that (all )?(correct|right)|confirm/i.test(turn.text);
     this.phoneBuffer = "";
     // Riya said the closing line: end the call once the customer has heard it.
     if (CLOSING_MARKER.test(turn.text)) { turn.endAfter = true; clearTimeout(this.silenceTimer); }
@@ -279,11 +303,7 @@ export class CallSession {
     try {
       this.lead = await extractLead(this.history.filter((m) => m.content !== "(silence)"), this.lead);
       this.lead.eligibility = this.eligibility ?? null;
-      // A card was chosen but its eligibility hasn't been checked: remind Riya before details.
-      if (this.lead.path && this.lead.card_interest && this.eligibility?.card_id !== this.lead.card_interest && this.lead._eligibilityNote !== this.lead.card_interest) {
-        this.lead._eligibilityNote = this.lead.card_interest;
-        this.notes.push(`The customer chose ${this.lead.card_interest} but its eligibility has not been checked. Ask for work type and income if unknown, then call check_eligibility for it before taking any details.`);
-      }
+
       const { ready, problem } = readiness(this.lead);
       this.send({ type: "lead", lead: this.lead, leadId: this.leadId });
       if (problem && this.lead._lastProblem !== problem) {

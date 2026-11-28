@@ -7,7 +7,7 @@ const API_KEY = process.env.SARVAM_API_KEY;
 if (!API_KEY) throw new Error("SARVAM_API_KEY is not set");
 
 export const MODELS = {
-  stt: "saaras:v3",
+  stt: "saaras:v4",
   chat: "sarvam-105b-conversations",
   tts: "bulbul:v3",
 };
@@ -27,6 +27,8 @@ export function openSpeechToText(onEvent, onError) {
     input_audio_codec: "pcm_s16le",
     sample_rate: "16000",
     vad_signals: "true",
+    // Words speech recognition should expect (it misheard "Spark" as "spa" without these).
+    keyterms: JSON.stringify(["Novira", "Riya", "Spark", "Secure", "Cashback plus", "Drive", "Voyager", "Reserve", "Business Edge", "RuPay", "UPI", "GST", "EMI", "CIBIL", "lounge", "forex", "gmail"]),
   });
   const ws = new WebSocket(`wss://api.sarvam.ai/speech-to-text/ws?${query}`, authProtocol());
   const queue = [];

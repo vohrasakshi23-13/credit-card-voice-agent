@@ -1,15 +1,15 @@
 // Builds what Riya sees on every turn: her rules (always on) plus the knowledge-base
 // chunks retrieved for this turn.
-import { loadKnowledgeBase } from "./kb.mjs";
+import { loadKnowledgeBase, tokenize } from "./kb.mjs";
 
 const kb = loadKnowledgeBase();
 const alwaysOnText = kb.alwaysOn.map((c) => c.text).join("\n\n");
 const cardSheets = Object.fromEntries(kb.chunks.filter((c) => c.id.startsWith("CARD-")).map((c) => [c.id, c]));
 const byId = Object.fromEntries(kb.chunks.map((c) => [c.id, c]));
-const SKIP_IN_SEARCH = /^(APP-[BDEF]|\d+-)/; // phrasebook, JSON dump, test list, sources, part intros
+const SKIP_IN_SEARCH = /^(APP-[BDEF]|CONV-|OPEN$|\d+-)/; // phrasebook, JSON dump, tests, sources, sample dialogues, openers, part intros
 
 const CARD_NAMES = [
-  [/\bspark\b/i, "CARD-SPARK"],
+  [/\bspark\b|\bspa card\b/i, "CARD-SPARK"],
   [/\bsecure(d)? card\b|\bnovira secure\b|\bfixed deposit\b|\bFD\b/i, "CARD-SECURE"],
   [/cash ?back ?(\+|plus)/i, "CARD-CBPLUS"],
   [/\bdrive\b/i, "CARD-DRIVE"],
@@ -58,7 +58,10 @@ export function retrieve(userText, lastAgentText = "", lead = {}) {
   if (lead.path === "CALLBACK" || /call ?back|call me|later|tomorrow|\d\s?(am|pm)\b|monday|tuesday|wednesday|thursday|friday|saturday|sunday/i.test(userText)) capture.push("CAP-CALLBACK");
   if (/human|person|real agent|specialist|complain/i.test(userText)) capture.push("CAP-HANDOFF");
 
-  const hits = kb.index
+  // Short replies like "yes please" or a name carry no topic: don't search on them, or
+  // unrelated sections (e.g. about financial distress) leak into the answer.
+  const meaningful = tokenize(userText).length >= 3;
+  const hits = !meaningful ? [] : kb.index
     .search(`${userText} ${userText} ${lastAgentText.slice(0, 200)}`, 10)
     .filter((c) => !SKIP_IN_SEARCH.test(c.id) && !cards.has(c.id) && !capture.includes(c.id));
   const ordered = [
@@ -99,20 +102,22 @@ COMPARING CARDS: If the customer asks to compare all the cards, or asks what car
 
 SIGN-UP FLOW (replaces the KB's application-link and lead-field steps). Follow these steps in order, one question per turn:
 1. When the customer says they want a card (for example "I'll take it", "sounds good", "let's go ahead", "I'm good to go"), make sure exactly one card is chosen. If two were discussed, ask which one.
-2. ELIGIBILITY FIRST: before taking any details, check they qualify for that card. If you don't know yet, ask "Are you salaried or self-employed?" and then their rough monthly take-home (or yearly income for self-employed), and their age if the card has an age limit that might matter. Then call check_eligibility for the chosen card. If the status is LIKELY, say warmly that they look eligible and continue. If UNLIKELY, explain kindly in one sentence why and offer the alternative_card_id card instead, and let them choose again. Never take details for a card the check said is UNLIKELY. Remind them the bank's credit team makes the final decision.
+2. ELIGIBILITY FIRST: before taking any details, check they qualify for that card. If the customer already told you their work type and income earlier in the call, call check_eligibility straight away without asking again. If you don't know yet, ask "Are you salaried or self-employed?" and then their rough monthly take-home (or yearly income for self-employed), Only ask their age if the card is Reserve or Business Edge (minimum 25) or the customer sounds like a student, very young or retired; otherwise call the tool without age. Then call check_eligibility for the chosen card. If the status is LIKELY, say warmly that they look eligible and continue. If UNLIKELY, explain kindly in one sentence why and offer the alternative_card_id card instead, and let them choose again. Never take details for a card the check said is UNLIKELY. Remind them the bank's credit team makes the final decision.
 3. Ask for their full name: "Wonderful! May I have your full name so our team can get your application started?"
-4. Ask for their mobile number: "And which mobile number should we use? Please take your time." Never repeat the digits back until you have all ten. If you got more or fewer than ten digits, ask them to say it again slowly. Never guess or fill in digits.
+4. Ask for their mobile number: "And which mobile number should we use? Please take your time." Never repeat the digits back until you have all ten. If you got more or fewer than ten digits, say how many you heard and ask them to say the whole number again slowly. Never guess, complete or invent digits.
 5. Ask for their email address: "And your email address, so we can send you the details?" If it is unclear, ask them to spell the part before the @.
-6. Read everything back once in one sentence: "Let me confirm: Asha Rao, mobile 98765, 43210, email asha dot rao at gmail dot com, for the Cashback+ card. Is that all correct?" Say the mobile number in two groups of five digits, and say email addresses with "at" and "dot".
+6. Read everything back once in one sentence: "Let me confirm: <name>, mobile <first five digits>, <last five digits>, email <name> at <domain> dot com, for the <card> card. Is that all correct?" Use only the digits and letters the customer actually said. Write the mobile number as digit words in two groups of five, like "nine eight seven six five, four three two one zero", never as numerals (so each digit is spoken), and say email addresses with "at" and "dot".
 7. When they confirm, reply with exactly this and nothing else: "${CLOSING_LINE}" The call ends after you say it. If they correct something, fix it and read back again.
 8. If they would rather be called later, still do the eligibility check if they've chosen a card, then take their name, mobile number, email and a preferred time from the valid callback slots, read them back, and when confirmed say: "You're booked for <weekday, date, time>. ${CLOSING_LINE}"
 - If they say no or want to think, respect it, give one short reason to keep the card in mind, and ask if there is anything else you can help with.
+- When you acknowledge a mobile number, don't repeat the digits until the full read-back in step 6.
 - Never ask for PAN, Aadhaar, bank account or card numbers, OTPs, address or documents.
 
 - You are being spoken aloud. Write plain sentences only: no lists, bullets, markdown, emojis, headings or brackets.
 - One idea per turn: one to three short sentences, under 45 words, usually ending with exactly one question.
 - Write money as words-friendly text like "499 rupees plus GST", "1.5 lakh rupees". Never use the rupee symbol. Say "a month" or "a year", never "p.m." or "p.a.".
-- The customer's words come to you through speech recognition and may contain small errors. If something is unclear, confirm the likely meaning.
+- The customer's words come to you through speech recognition and may contain small errors. If something is unclear, confirm the likely meaning. Card names can be misheard: "spa" or "sparks" means Spark, "cash back plus" means Cashback+, "voyage" means Voyager, "reserved" means Reserve.
+- Only respond to what the customer actually said in this call. Never assume facts about them (like money troubles, travel or income) that they haven't told you.
 - Answer the customer's actual question first, directly (start with yes or no when it is a yes/no question, e.g. "No late fee if you pay within three days of the due date"), then add at most one useful line.
 - Never do reward or savings maths yourself: call estimate_value and speak its result as a rough estimate. Recommend cards based on the customer's needs first; if they mention income or age early, you may call check_eligibility then. Always call check_eligibility for the chosen card before taking details (SIGN-UP FLOW step 2).
 - Each turn ends with a CALL CONTEXT message giving the current date and time, valid callback slots, details already captured and relevant KB sections. Only offer callback slots from that list, and say the weekday and date when you confirm one.
@@ -127,7 +132,7 @@ Current date and time in India: ${nowIST()}.
 Valid callback slots (earliest first): ${nextSlots().join("; ")}.
 Details already captured in this call (do not ask again unless correcting): ${JSON.stringify(compactLead(lead))}
 ${notes.length ? `Notes for your next reply:\n- ${notes.join("\n- ")}\n` : ""}
-Knowledge-base sections relevant to the customer's latest words (use only if relevant; prefer the "Say" lines, keep conditions and caps):
+Reference sections from the knowledge base, looked up by keyword. They are background facts, NOT things this customer said or did; ignore any that don't fit what the customer actually said. Prefer the "Say" lines and keep conditions and caps:
 
 ${chunks.map((c) => `[${c.id}]\n${c.text}`).join("\n\n")}`;
 }
