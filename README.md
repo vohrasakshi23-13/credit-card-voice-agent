@@ -6,6 +6,8 @@ Everything she says about products comes from [`kb/Novira_Bank_Credit_Card_Voice
 
 ## Architecture
 
+![Architecture diagram](docs/architecture.png)
+
 ```mermaid
 flowchart LR
   subgraph Browser["Browser (public/)"]
@@ -22,7 +24,7 @@ flowchart LR
   end
 
   subgraph Sarvam["Sarvam AI"]
-    STT["saaras:v3<br/>streaming speech to text<br/>with voice activity detection"]
+    STT["saaras:v4<br/>streaming speech to text<br/>with voice activity detection"]
     LLM["sarvam-105b-conversations<br/>conversation + tool calls"]
     TTS["bulbul:v3<br/>streaming text to speech"]
   end
@@ -44,7 +46,7 @@ flowchart LR
 
 | Job | Model | Why |
 |---|---|---|
-| **Ears**: speech to text | Sarvam `saaras:v3`, streaming WebSocket, `translate` mode, voice-activity signals on | Streams while the customer talks and says when they start and stop. Translate mode turns English, Hindi, Hinglish or other Indian languages into English text. |
+| **Ears**: speech to text | Sarvam `saaras:v4`, streaming WebSocket, `translate` mode, voice-activity signals on, card names as key terms | Streams while the customer talks and says when they start and stop. Translate mode turns English, Hindi, Hinglish or other Indian languages into English text. |
 | **Brain**: the conversation | Sarvam `sarvam-105b-conversations`, streaming, with tool calling | Starts answering in about 0.5–1.5 s. `sarvam-105b` reasons first and took about 3 s before its first word. |
 | **Calculator and rules**: rewards maths, eligibility pre-check | Plain code (`src/tools.mjs`), called by the model as tools | The KB's own builder notes say to use tools instead of letting the model do the maths. The tools give the exact answers from the KB's test cases (for example, ₹40,000 online on Cashback+ is ₹1,600 a month). |
 | **Lead extraction**: name, mobile, email, chosen card, callback slot | `sarvam-105b-conversations` in JSON mode, run in the background after each turn | Fills the lead form without slowing down the conversation. |

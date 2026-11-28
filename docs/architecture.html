@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Riya architecture</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #ffffff; font: 15px/1.4 "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; color: #1d2733; }
+  .page { width: 1200px; padding: 36px 40px 30px; }
+  h1 { margin: 0; font-size: 26px; }
+  .sub { color: #5b6875; margin: 4px 0 26px; font-size: 15px; }
+  .row { display: grid; grid-template-columns: 250px 80px 1fr 80px 300px; align-items: stretch; }
+  .col { border-radius: 14px; padding: 16px; }
+  .browser { background: #f3f5f7; border: 1px solid #d9dee3; }
+  .server { background: #eef6f3; border: 1px solid #bcd9cf; }
+  .sarvam { background: #fdf4e7; border: 1px solid #efd3a6; }
+  .col h2 { margin: 0 0 12px; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: #5b6875; }
+  .box { background: #fff; border: 1px solid #d9dee3; border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
+  .box b { display: block; font-size: 15px; }
+  .box span { color: #5b6875; font-size: 13px; }
+  .model { border-left: 4px solid #d38b1f; }
+  .model b { color: #9a5b00; }
+  .code { border-left: 4px solid #0f5c4a; }
+  .arrows { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 70px; color: #5b6875; font-size: 12px; text-align: center; }
+  .arrow { font-size: 26px; line-height: 1; color: #0f5c4a; }
+  .flow { margin-top: 26px; display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; }
+  .step { background: #f7f8f9; border: 1px solid #e2e6e3; border-radius: 10px; padding: 10px; font-size: 13px; }
+  .step i { display: inline-block; width: 22px; height: 22px; border-radius: 50%; background: #0f5c4a; color: #fff; font-style: normal; text-align: center; line-height: 22px; font-weight: 700; margin-bottom: 6px; }
+  .foot { margin-top: 18px; color: #5b6875; font-size: 12.5px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Riya: real-time credit card voice agent (Novira Bank)</h1>
+  <div class="sub">The browser streams the customer's voice to a Node.js server, which chains three Sarvam AI models in real time and grounds every answer in the bank's knowledge base.</div>
+
+  <div class="row">
+    <div class="col browser">
+      <h2>Browser (web app)</h2>
+      <div class="box"><b>Microphone</b><span>16 kHz audio streamed live in 100 ms frames</span></div>
+      <div class="box"><b>Speaker</b><span>Plays Riya's voice as it arrives; pauses the moment you speak</span></div>
+      <div class="box"><b>Live screen</b><span>Transcript, captured details, KB sections used</span></div>
+    </div>
+
+    <div class="arrows"><div><div class="arrow">⇄</div>WebSocket</div><div><div class="arrow">⇄</div>audio + events</div></div>
+
+    <div class="col server">
+      <h2>Node.js server (Render)</h2>
+      <div class="box code"><b>Call session</b><span>Turn-taking, interruptions (pause / resume / stop), silence re-prompts, patient capture of phone digits and email</span></div>
+      <div class="box code"><b>Knowledge-base retrieval</b><span>Novira KB (7 cards, 160+ FAQs, 36 objections, guardrails) split on its own IDs and searched with BM25 on every turn</span></div>
+      <div class="box code"><b>Tools (plain code)</b><span><code>estimate_value</code>: exact cashback / Miles maths. <code>check_eligibility</code>: KB pre-check rules, run before sign-up</span></div>
+      <div class="box code"><b>Lead capture</b><span>Name, mobile, email, chosen card, eligibility; saved only after the customer confirms the read-back</span></div>
+    </div>
+
+    <div class="arrows"><div><div class="arrow">⇄</div>streaming</div><div><div class="arrow">⇄</div>HTTPS</div></div>
+
+    <div class="col sarvam">
+      <h2>Sarvam AI models</h2>
+      <div class="box model"><b>Ears: saaras:v4</b><span>Streaming speech to text with voice-activity detection; translate mode (English / Hindi / Hinglish in, English out); card names as key terms</span></div>
+      <div class="box model"><b>Brain: sarvam-105b-conversations</b><span>The sales conversation, streaming, with tool calling; starts answering in about 0.5–1.5 s</span></div>
+      <div class="box model"><b>Mouth: bulbul:v3</b><span>Streaming text to speech, voice "priya", Indian English; speaks each sentence as soon as it's written</span></div>
+      <div class="box model"><b>Notes: sarvam-105b-conversations</b><span>JSON mode, in the background after each turn: extracts lead details without slowing the call</span></div>
+    </div>
+  </div>
+
+  <div class="flow">
+    <div class="step"><i>1</i><br>Customer speaks; audio streams to <b>saaras:v4</b>, which signals start and end of speech.</div>
+    <div class="step"><i>2</i><br>If Riya is talking, her voice pauses at once; she resumes if it was only noise.</div>
+    <div class="step"><i>3</i><br>The transcript plus the relevant KB sections go to <b>sarvam-105b-conversations</b>.</div>
+    <div class="step"><i>4</i><br>It calls <b>estimate_value</b> or <b>check_eligibility</b> when numbers or eligibility are needed.</div>
+    <div class="step"><i>5</i><br>Each finished sentence streams to <b>bulbul:v3</b>, and the audio streams back to the browser.</div>
+    <div class="step"><i>6</i><br>Card chosen → eligibility → name, mobile, email → read-back → closing line → lead saved.</div>
+  </div>
+
+  <div class="foot">Novira Bank is fictional. Guardrails from the KB are always on: AI disclosure, fees always "plus GST" with conditions, no PAN / Aadhaar / OTP collection, human handoff, vulnerable-customer handling.</div>
+</div>
+</body>
+</html>
