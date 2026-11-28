@@ -1,0 +1,19 @@
+{
+  "name": "credit-card-voice-agent",
+  "version": "1.0.0",
+  "description": "Riya: a real-time voice agent that sells Novira Bank credit cards, built on Sarvam AI.",
+  "type": "module",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node --env-file=.env server.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "sarvamai": "^1.1.23",
+    "ws": "^8.23.1"
+  }
+}

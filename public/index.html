@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Talk to Riya · Novira Bank</title>
+  <meta name="description" content="A real-time AI voice agent for Novira Bank credit cards (fictional bank, demo).">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f5c4a'/%3E%3Ctext x='16' y='22' font-size='16' text-anchor='middle' fill='white' font-family='sans-serif'%3EN%3C/text%3E%3C/svg%3E">
+  <style>
+    :root {
+      --bg: #f6f7f5; --panel: #ffffff; --text: #1d2733; --muted: #62707d; --line: #e2e6e3;
+      --brand: #0f5c4a; --brand-soft: #e6f1ed; --user: #1d2733; --user-text: #ffffff; --danger: #b42318;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #0f1418; --panel: #172026; --text: #e6ebef; --muted: #9aa7b2; --line: #26323a;
+        --brand: #3fb495; --brand-soft: #16302a; --user: #e6ebef; --user-text: #0f1418; --danger: #f97066; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    header { padding: 20px 16px 8px; max-width: 1040px; margin: 0 auto; }
+    .eyebrow { color: var(--brand); font-weight: 700; letter-spacing: .12em; font-size: 12px; text-transform: uppercase; }
+    h1 { margin: 4px 0 4px; font-size: clamp(24px, 4vw, 34px); }
+    header p { margin: 0; color: var(--muted); max-width: 640px; }
+    main { max-width: 1040px; margin: 0 auto; padding: 12px 16px 32px; display: grid; gap: 16px; grid-template-columns: 1fr; }
+    @media (min-width: 860px) { main { grid-template-columns: 1.6fr 1fr; } }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+    .call { display: flex; flex-direction: column; gap: 12px; min-height: 480px; }
+    .controls { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+    #call { display: inline-flex; align-items: center; gap: 10px; border: 0; border-radius: 999px; padding: 14px 24px; font-size: 17px; font-weight: 600;
+      background: var(--brand); color: #fff; cursor: pointer; }
+    #call:disabled { opacity: .6; cursor: wait; }
+    #call.live { background: var(--danger); }
+    #call .dot { width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
+    #call.live .dot { animation: pulse 1.2s infinite; }
+    @keyframes pulse { 50% { opacity: .3; } }
+    #status { color: var(--muted); font-size: 15px; }
+    #log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 4px; max-height: 60vh; }
+    .bubble { max-width: 85%; padding: 10px 14px; border-radius: 16px; white-space: pre-wrap; }
+    .bubble.agent { background: var(--brand-soft); align-self: flex-start; border-bottom-left-radius: 4px; }
+    .bubble.user { background: var(--user); color: var(--user-text); align-self: flex-end; border-bottom-right-radius: 4px; }
+    .bubble.cut::after { content: " (interrupted)"; color: var(--muted); font-size: 13px; }
+    .tips { color: var(--muted); font-size: 14px; margin: 0; }
+    .tips li { margin: 2px 0; }
+    aside { display: flex; flex-direction: column; gap: 16px; }
+    h2 { font-size: 15px; margin: 0 0 8px; }
+    dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; font-size: 14px; }
+    dt { color: var(--muted); } dd { margin: 0; overflow-wrap: anywhere; }
+    .muted { color: var(--muted); font-size: 14px; margin: 0; }
+    #saved { background: var(--brand-soft); color: var(--text); border-radius: 10px; padding: 10px 12px; font-size: 14px; margin-top: 10px; }
+    #kb code { display: inline-block; font-size: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; margin: 2px 2px 0 0; }
+    footer { max-width: 1040px; margin: 0 auto; padding: 0 16px 24px; color: var(--muted); font-size: 13px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="eyebrow">Novira Bank · Credit cards</div>
+    <h1>Talk to Riya, our AI card advisor</h1>
+    <p>Ask her which card suits you, what it costs, how rewards work, or whether you're eligible. When you're ready, she can start your application or book a callback.</p>
+  </header>
+  <main>
+    <section class="card call">
+      <div class="controls">
+        <button id="call"><i class="dot"></i><span>Start call</span></button>
+        <div id="status" role="status">Press start and allow your microphone.</div>
+      </div>
+      <div id="log" aria-live="polite"></div>
+      <ul class="tips">
+        <li>Just talk naturally. You can interrupt Riya at any time.</li>
+        <li>Headphones give the best experience on laptops.</li>
+        <li>Try: “I travel abroad a lot, which card should I get?” or “The annual fee is too high.”</li>
+      </ul>
+    </section>
+    <aside>
+      <section class="card">
+        <h2>Details Riya has captured</h2>
+        <dl id="lead"><p class="muted">Details appear here once you share them with Riya.</p></dl>
+        <div id="saved" hidden></div>
+      </section>
+      <section class="card">
+        <h2>Knowledge base sections used</h2>
+        <div id="kb"><p class="muted">Shows which parts of the Novira knowledge base Riya looked up for her last answer.</p></div>
+      </section>
+    </aside>
+  </main>
+  <footer>Demo only. Novira Bank and its cards are fictional. Please don't share real personal details, PAN, Aadhaar, card numbers or OTPs.</footer>
+  <script src="app.js"></script>
+</body>
+</html>
