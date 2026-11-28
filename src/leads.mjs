@@ -56,10 +56,24 @@ export async function extractLead(history, lead) {
   return merged;
 }
 
+// Turns a spoken or transcribed email into a normal address. Handles "at", "at the rate",
+// "dot", "underscore", "dash", spelled-out letters, stray capitals and spaces, and a known
+// provider without ".com" ("asha at gmail" -> asha@gmail.com).
 export function normaliseEmail(e) {
   if (!e) return null;
-  const v = String(e).toLowerCase().replace(/\s+at\s+/g, "@").replace(/\s+dot\s+/g, ".").replace(/\s+/g, "");
-  return /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(v) ? v : null;
+  let v = ` ${String(e).toLowerCase()} `
+    .replace(/[,;!?]/g, " ")
+    .replace(/\b(my )?e-?mail( address)? (is|id is)\b/g, " ")
+    .replace(/\s(at the rate( of)?|at sign|at)\s/g, "@")
+    .replace(/\s(dot|full stop|period|point)\s/g, ".")
+    .replace(/\s(underscore)\s/g, "_")
+    .replace(/\s(dash|hyphen)\s/g, "-")
+    .replace(/\s+/g, "")
+    .replace(/\.+$/, "")
+    .replace(/^[^a-z0-9]+/, "");
+  const at = v.indexOf("@");
+  if (at > 0 && !v.slice(at).includes(".") && /@(gmail|yahoo|outlook|hotmail|rediffmail|icloud)$/.test(v)) v += ".com";
+  return /^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(v) ? v : null;
 }
 
 export function normaliseMobile(m) {

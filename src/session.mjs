@@ -60,6 +60,7 @@ export class CallSession {
     if (e.kind === "start") {
       clearTimeout(this.silenceTimer);
       clearTimeout(this.phoneTimer);
+      clearTimeout(this.emailTimer);
       // Pause Riya the moment the customer starts talking; resume if it was only noise.
       if (this.turn) { this.paused = true; this.send({ type: "pause" }); }
       this.send({ type: "listening" });
@@ -73,15 +74,14 @@ export class CallSession {
     // transcript
     const raw = e.text;
     if (!raw || HESITATION.test(raw)) return this.resume();
-    if (this.turn && (BACKCHANNEL.test(raw) || this.isEcho(raw))) return this.resume();
+    // A lone "yes"/"okay" while Riya is mid-sentence is just the customer listening. But once
+    // her reply is fully written and ends with a question, it is the answer: act on it.
+    const answeringQuestion = this.turn && !this.turn.generating && this.turn.text.includes("?");
+    if (this.turn && (this.isEcho(raw) || (BACKCHANNEL.test(raw) && !answeringQuestion))) return this.resume();
     // Riya asked for a mobile number: give the customer time to say all ten digits.
     if (this.collectingPhone) { this.paused = false; this.interrupt(); return this.collectDigits(raw); }
-    // Riya asked for an email: hand her the address in standard form.
-    if (this.collectingEmail) {
-      this.collectingEmail = false;
-      const email = normaliseEmail(raw.replace(/\s+at the rate\s+/gi, " at "));
-      if (email) this.notes.push(`Email address heard: ${email}. Treat this as the customer's email and move on to the read-back.`);
-    }
+    // Riya asked for an email: give the customer time to finish it (they pause between parts).
+    if (this.collectingEmail) { this.paused = false; this.interrupt(); return this.collectEmail(raw); }
     const { text, found } = redactSensitive(raw);
     if (found) this.notes.push("The customer started reading out a sensitive number (PAN, Aadhaar, card number, OTP or similar). It was removed. Politely stop them: \"Please don't share that here. You'll enter it securely in the link.\" Never repeat it.");
     clearTimeout(this.resumeTimer);
@@ -113,6 +113,7 @@ export class CallSession {
       this.phoneBuffer = "";
       this.collectingPhone = false;
       const d = spokenDigits(heard);
+      if (d.length === 10) this.heardMobile = d;
       this.notes.push(d.length === 10
         ? `Mobile number digits heard: ${d}. Treat this as the mobile number.`
         : `Only ${d.length} digits were heard for the mobile number (${d || "none"}). Ask the customer to say all ten digits again slowly.`);
@@ -122,6 +123,36 @@ export class CallSession {
     if (digits.length >= 10 || digits.length === 0) return done();
     this.send({ type: "status", text: "Listening… take your time with the number" });
     this.phoneTimer = setTimeout(done, 4000);
+  }
+
+  collectEmail(text) {
+    this.emailBuffer = `${this.emailBuffer ?? ""} ${text}`.trim();
+    clearTimeout(this.emailTimer);
+    clearTimeout(this.silenceTimer);
+    const done = () => {
+      const heard = this.emailBuffer;
+      this.emailBuffer = "";
+      this.collectingEmail = false;
+      const email = normaliseEmail(heard);
+      if (email) {
+        this.heardEmail = email;
+        this.emailTries = 0;
+        const spoken = email.replace("@", " at ").replace(/\./g, " dot ").replace(/_/g, " underscore ").replace(/-/g, " dash ").replace(/\s+/g, " ").trim();
+        this.notes.push(`Email address heard: ${email}. Treat this as the customer's email and move on to the read-back. When you read it back, say it exactly as: "${spoken}".`);
+      } else {
+        this.emailTries = (this.emailTries ?? 0) + 1;
+        this.notes.push(this.emailTries < 2
+          ? `Speech recognition could not make out a full email address from: "${heard}". Ask once more, asking them to say it slowly, for example "asha dot rao at gmail dot com".`
+          : `The email address still could not be understood ("${heard}"). Do not ask for it again. Say kindly that your relationship manager will confirm the email with them, and move on to the read-back without the email.`);
+      }
+      this.startTurn(heard);
+    };
+    // Looks complete (has an @ or "at" plus a domain ending) or clearly isn't an email: answer now.
+    const complete = /(@|\bat\b)[^@]*(\.|\bdot\s+)(com|in|org|net|co|edu|gov|io)\b/i.test(this.emailBuffer);
+    const notEmail = !/(@|\bat\b|\bdot\b|\.|gmail|yahoo|outlook|hotmail)/i.test(this.emailBuffer) && this.emailBuffer.split(/\s+/).length > 4;
+    if (complete || notEmail) return done();
+    this.send({ type: "status", text: "Listening… take your time with the email" });
+    this.emailTimer = setTimeout(done, 4000);
   }
 
   resume() {
@@ -303,6 +334,9 @@ export class CallSession {
     try {
       this.lead = await extractLead(this.history.filter((m) => m.content !== "(silence)"), this.lead);
       this.lead.eligibility = this.eligibility ?? null;
+      // Prefer what the server parsed directly from speech when extraction missed it.
+      if (!this.lead.email && this.heardEmail) this.lead.email = this.heardEmail;
+      if (!this.lead.mobile && this.heardMobile && /^[6-9]/.test(this.heardMobile)) this.lead.mobile = this.heardMobile;
 
       const { ready, problem } = readiness(this.lead);
       this.send({ type: "lead", lead: this.lead, leadId: this.leadId });
