@@ -32,7 +32,7 @@
 <body>
 <div class="page">
   <h1>Riya: real-time credit card voice agent (Novira Bank)</h1>
-  <div class="sub">The browser streams the customer's voice to a Node.js server, which chains three Sarvam AI models in real time and grounds every answer in the bank's knowledge base.</div>
+  <div class="sub">The browser streams the customer's voice to a Node.js server, which chains three Sarvam AI models in real time and grounds every answer in the bank's knowledge base. The models are stateless: the server holds all memory and data.</div>
 
   <div class="row">
     <div class="col browser">
@@ -46,10 +46,10 @@
 
     <div class="col server">
       <h2>Node.js server (Render)</h2>
-      <div class="box code"><b>Call session</b><span>Turn-taking, interruptions (pause / resume / stop), silence re-prompts, patient capture of phone digits and email</span></div>
+      <div class="box code"><b>Call session + conversation memory</b><span>Keeps the conversation history and re-sends it to the stateless model every turn; turn-taking, interruptions (pause / resume / stop), patient capture of phone digits and email</span></div>
       <div class="box code"><b>Knowledge-base retrieval</b><span>Novira KB (7 cards, 160+ FAQs, 36 objections, guardrails) split on its own IDs and searched with BM25 on every turn</span></div>
       <div class="box code"><b>Tools (plain code)</b><span><code>estimate_value</code>: exact cashback / Miles maths. <code>check_eligibility</code>: KB pre-check rules, run before sign-up</span></div>
-      <div class="box code"><b>Lead capture</b><span>Name, mobile, email, chosen card, eligibility; saved only after the customer confirms the read-back</span></div>
+      <div class="box code"><b>Lead capture + storage</b><span>Validates and stores name, mobile, email, chosen card and eligibility; saves the lead only after the customer confirms the read-back</span></div>
     </div>
 
     <div class="arrows"><div><div class="arrow">⇄</div>streaming</div><div><div class="arrow">⇄</div>HTTPS</div></div>
@@ -59,7 +59,7 @@
       <div class="box model"><b>Ears: saaras:v4</b><span>Streaming speech to text with voice-activity detection; translate mode (English / Hindi / Hinglish in, English out); card names as key terms</span></div>
       <div class="box model"><b>Brain: sarvam-105b-conversations</b><span>The sales conversation, streaming, with tool calling; starts answering in about 0.5–1.5 s</span></div>
       <div class="box model"><b>Mouth: bulbul:v3</b><span>Streaming text to speech, voice "priya", Indian English; speaks each sentence as soon as it's written</span></div>
-      <div class="box model"><b>Notes: sarvam-105b-conversations</b><span>JSON mode, in the background after each turn: extracts lead details without slowing the call</span></div>
+      <div class="box model"><b>Lead extractor: sarvam-105b-conversations</b><span>A second call in the background each turn: reads the transcript the server sends and returns the details as JSON. Stores nothing; the server keeps the result</span></div>
     </div>
   </div>
 

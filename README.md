@@ -49,7 +49,7 @@ flowchart LR
 | **Ears**: speech to text | Sarvam `saaras:v4`, streaming WebSocket, `translate` mode, voice-activity signals on, card names as key terms | Streams while the customer talks and says when they start and stop. Translate mode turns English, Hindi, Hinglish or other Indian languages into English text. |
 | **Brain**: the conversation | Sarvam `sarvam-105b-conversations`, streaming, with tool calling | Starts answering in about 0.5–1.5 s. `sarvam-105b` reasons first and took about 3 s before its first word. |
 | **Calculator and rules**: rewards maths, eligibility pre-check | Plain code (`src/tools.mjs`), called by the model as tools | The KB's own builder notes say to use tools instead of letting the model do the maths. The tools give the exact answers from the KB's test cases (for example, ₹40,000 online on Cashback+ is ₹1,600 a month). |
-| **Lead extraction**: name, mobile, email, chosen card, callback slot | `sarvam-105b-conversations` in JSON mode, run in the background after each turn | Fills the lead form without slowing down the conversation. |
+| **Lead extraction**: name, mobile, email, chosen card, callback slot | `sarvam-105b-conversations` in JSON mode, a second call in the background after each turn | The model is stateless: the server sends it the transcript, it returns the details as JSON, and the server validates and stores them. It doesn't slow down the conversation. |
 | **Mouth**: text to speech | Sarvam `bulbul:v3`, streaming WebSocket, voice `priya`, `en-IN` | Riya starts speaking as soon as the first sentence is ready. |
 
 ### How one turn works
